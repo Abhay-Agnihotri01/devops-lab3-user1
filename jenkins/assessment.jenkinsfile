@@ -1,0 +1,330 @@
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'OWNER', defaultValue: 'user1',
+               description: 'Your assigned lab owner')
+        string(name: 'APP_PORT', defaultValue: '18081',
+               description: 'Application host port assigned by trainer')
+        string(name: 'SONAR_URL', defaultValue: '',
+               description: 'SonarQube URL; blank uses LAB_SONAR_URL')
+        string(name: 'ART_URL', defaultValue: '',
+               description: 'Artifactory URL; blank uses LAB_ART_URL')
+        string(name: 'ART_REPO', defaultValue: 'training-local',
+               description: 'Artifactory repository')
+    }
+
+    options {
+        timestamps()
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+        skipDefaultCheckout()
+    }
+
+    environment {
+        SONAR_SCANNER_OPTS = '-Xmx512m'
+        GATE_PASSED = 'false'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Check Inputs') {
+            steps {
+                script {
+                    env.OWNER_ID = params.OWNER.trim()
+                    env.SONAR = params.SONAR_URL.trim() ?:
+                                (env.LAB_SONAR_URL ?: '')
+                    env.ART = params.ART_URL.trim() ?:
+                              (env.LAB_ART_URL ?: '')
+                    env.ARTIFACT =
+                        "sre-lab-${env.OWNER_ID}-${env.BUILD_NUMBER}.tar.gz"
+                }
+
+                sh '''
+                    set -e
+                    [ -n "$OWNER_ID" ] || exit 1
+                    [ -n "$SONAR" ] || {
+                        echo "SonarQube URL is missing"
+                        exit 1
+                    }
+                    [ -n "$ART" ] || {
+                        echo "Artifactory URL is missing"
+                        exit 1
+                    }
+                    echo "Owner: $OWNER_ID"
+                    echo "SonarQube: $SONAR"
+                    echo "Artifactory: $ART"
+                    echo "Artifact: $ARTIFACT"
+                '''
+            }
+        }
+
+        stage('Test and Coverage') {
+            steps {
+                sh '''
+                    set -e
+
+                    python3 -m venv .venv
+
+                    .venv/bin/pip install -q \
+                        -r requirements.txt coverage
+
+                    .venv/bin/coverage run \
+                        -m unittest -v
+
+                    .venv/bin/coverage xml
+
+                    test -f coverage.xml
+
+                    echo "Coverage report generated successfully"
+                '''
+            }
+        }
+
+        stage('Package') {
+            steps {
+                sh '''
+                    set -e
+
+                    tar -czf "$ARTIFACT" \
+                        app.py requirements.txt Dockerfile
+
+                    sha256sum "$ARTIFACT" \
+                        > "$ARTIFACT.sha256"
+
+                    echo "Package created:"
+                    ls -lh "$ARTIFACT" "$ARTIFACT.sha256"
+                    cat "$ARTIFACT.sha256"
+                '''
+
+                archiveArtifacts(
+                    artifacts: 'sre-lab-*.tar.gz*',
+                    fingerprint: true
+                )
+            }
+        }
+
+        stage('Publish to Dev') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'artifactory-login',
+                        usernameVariable: 'ART_USER',
+                        passwordVariable: 'ART_PASS'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+
+                        curl -fsS -u "$ART_USER:$ART_PASS" \
+                          -T "$ARTIFACT" \
+                          "$ART/$ART_REPO/$OWNER_ID/dev/$ARTIFACT"
+
+                        curl -fsS -u "$ART_USER:$ART_PASS" \
+                          -T "$ARTIFACT.sha256" \
+                          "$ART/$ART_REPO/$OWNER_ID/dev/$ARTIFACT.sha256"
+
+                        echo "Both files published to DEV"
+                    '''
+                }
+            }
+        }
+
+        stage('SonarQube Analysis and Quality Gate') {
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'sonar-token',
+                        variable: 'SONAR_TOKEN'
+                    )
+                ]) {
+                    script {
+                        def scanResult = sh(
+                            returnStatus: true,
+                            script: '''
+                                set -o pipefail
+                                sonar-scanner \
+                                  -Dsonar.host.url="$SONAR" \
+                                  -Dsonar.token="$SONAR_TOKEN" \
+                                  -Dsonar.projectKey="sre-lab-$OWNER_ID" \
+                                  -Dsonar.projectName="sre-lab-$OWNER_ID" \
+                                  -Dsonar.sources=app.py \
+                                  -Dsonar.tests=test_app.py \
+                                  -Dsonar.python.coverage.reportPaths=coverage.xml \
+                                  -Dsonar.qualitygate.wait=true \
+                                  -Dsonar.qualitygate.timeout=300 \
+                                  2>&1 | tee sonar-analysis.log
+                            '''
+                        )
+
+                        def coverageValue = sh(
+                            returnStdout: true,
+                            script: '''
+                                python3 -c "
+import xml.etree.ElementTree as ET
+root = ET.parse('coverage.xml').getroot()
+print(round(float(root.attrib.get('line-rate', 0)) * 100, 2))
+"
+                            '''
+                        ).trim()
+
+                        echo "Coverage: ${coverageValue}%"
+
+                        if (scanResult == 0) {
+                            env.GATE_PASSED = 'true'
+                            echo 'Quality Gate Status: PASSED'
+                        } else {
+                            env.GATE_PASSED = 'false'
+                            currentBuild.result = 'UNSTABLE'
+                            echo 'Quality Gate Status: FAILED'
+                            echo 'This build will NOT be promoted.'
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Promote to Release') {
+            when {
+                expression {
+                    env.GATE_PASSED == 'true'
+                }
+            }
+
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'artifactory-login',
+                        usernameVariable: 'ART_USER',
+                        passwordVariable: 'ART_PASS'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+
+                        echo "Downloading original DEV artifact"
+
+                        curl -fsS -u "$ART_USER:$ART_PASS" \
+                          -o dev-copy.tar.gz \
+                          "$ART/$ART_REPO/$OWNER_ID/dev/$ARTIFACT"
+
+                        echo "Comparing original and DEV copy"
+
+                        DEV_HASH=$(sha256sum dev-copy.tar.gz | cut -d' ' -f1)
+                        ORIGINAL_HASH=$(cut -d' ' -f1 "$ARTIFACT.sha256")
+
+                        [ "$DEV_HASH" = "$ORIGINAL_HASH" ] || {
+                            echo "DEV checksum mismatch"
+                            exit 1
+                        }
+
+                        echo "Uploading identical artifact to RELEASE"
+
+                        curl -fsS -u "$ART_USER:$ART_PASS" \
+                          -T dev-copy.tar.gz \
+                          "$ART/$ART_REPO/$OWNER_ID/release/$ARTIFACT"
+
+                        echo "Downloading RELEASE copy"
+
+                        curl -fsS -u "$ART_USER:$ART_PASS" \
+                          -o release-copy.tar.gz \
+                          "$ART/$ART_REPO/$OWNER_ID/release/$ARTIFACT"
+
+                        RELEASE_HASH=$(sha256sum release-copy.tar.gz | cut -d' ' -f1)
+
+                        echo "Original SHA256: $ORIGINAL_HASH"
+                        echo "Release SHA256: $RELEASE_HASH"
+
+                        [ "$RELEASE_HASH" = "$ORIGINAL_HASH" ] || {
+                            echo "RELEASE checksum mismatch"
+                            exit 1
+                        }
+
+                        echo "SUCCESS: Same artifact promoted and verified"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy Released Build') {
+            when {
+                expression {
+                    env.GATE_PASSED == 'true'
+                }
+            }
+
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'artifactory-login',
+                        usernameVariable: 'ART_USER',
+                        passwordVariable: 'ART_PASS'
+                    )
+                ]) {
+                    sh '''
+                        set -e
+
+                        mkdir -p deploy
+
+                        curl -fsS -u "$ART_USER:$ART_PASS" \
+                          -o deploy/release.tar.gz \
+                          "$ART/$ART_REPO/$OWNER_ID/release/$ARTIFACT"
+
+                        tar -xzf deploy/release.tar.gz -C deploy
+
+                        docker build \
+                          -t "sre-lab-$OWNER_ID:$BUILD_NUMBER" deploy
+
+                        docker rm -f "sre-lab-$OWNER_ID" 2>/dev/null || true
+
+                        docker run -d \
+                          --name "sre-lab-$OWNER_ID" \
+                          --restart unless-stopped \
+                          -p "$APP_PORT:8080" \
+                          -e GIT_COMMIT="$GIT_COMMIT" \
+                          -e BUILD_NUMBER="$BUILD_NUMBER" \
+                          "sre-lab-$OWNER_ID:$BUILD_NUMBER"
+
+                        echo "Checking application health"
+
+                        for i in $(seq 1 15); do
+                            if curl -fsS \
+                              "http://127.0.0.1:$APP_PORT/healthz"; then
+                                echo "Application is healthy"
+                                break
+                            fi
+
+                            if [ "$i" -eq 15 ]; then
+                                echo "Health check failed"
+                                docker logs "sre-lab-$OWNER_ID"
+                                exit 1
+                            fi
+
+                            sleep 2
+                        done
+
+                        echo "Sending sample requests"
+
+                        for i in $(seq 1 10); do
+                            curl -sS \
+                              "http://127.0.0.1:$APP_PORT/" \
+                              -o /dev/null
+                        done
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            echo 'Assessment pipeline execution finished.'
+        }
+    }
+}
