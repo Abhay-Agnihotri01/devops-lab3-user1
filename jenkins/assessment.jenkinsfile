@@ -92,7 +92,7 @@ pipeline {
     steps {
         withCredentials([
             string(
-                credentialsId: 'user-1-sonarqube-access-token',
+                credentialsId: 'user-1-sonarcube-access-token',
                 variable: 'SONAR_TOKEN'
             )
         ]) {
