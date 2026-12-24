@@ -1,31 +1,146 @@
 
+// pipeline {
+//     agent any
+
+//     parameters {
+//         string(name: 'OWNER', defaultValue: 'user1',
+//                description: 'Your lab owner')
+
+//         string(name: 'APP_PORT', defaultValue: '18081',
+//                description: 'Application port')
+//         string(name: 'SONAR_URL', defaultValue: 'http://16.112.33.126:9000',
+//                description: 'SonarQube server URL')
+//     }
+
+//     options {
+//         timestamps()
+//         timeout(time: 15, unit: 'MINUTES')
+//         skipDefaultCheckout()
+//     }
+
+//     stages {
+
+//         stage('Checkout SCM') {
+//             steps {
+//                 checkout scm
+//             }
+//         }
+
+//         stage('Check Inputs') {
+//             steps {
+//                 script {
+//                     env.OWNER_ID = params.OWNER.trim()
+//                     env.ARTIFACT =
+//                         "sre-lab-${env.OWNER_ID}-${env.BUILD_NUMBER}.tar.gz"
+//                 }
+
+//                 sh '''
+//                     test -n "$OWNER_ID"
+//                     echo "Owner: $OWNER_ID"
+//                     echo "Application port: $APP_PORT"
+//                 '''
+//             }
+//         }
+
+//         stage('Test and Coverage') {
+//             steps {
+//                 sh '''
+//                     set -e
+
+//                     python3 -m venv .venv
+
+//                     .venv/bin/pip install -q \
+//                         -r requirements.txt coverage
+
+//                     .venv/bin/coverage run \
+//                         -m unittest -v
+
+//                     .venv/bin/coverage xml
+
+//                     test -f coverage.xml
+
+//                     echo "Coverage report generated"
+//                 '''
+//             }
+//         }
+
+//         stage('Package and SHA256') {
+//             steps {
+//                 sh '''
+//                     set -e
+
+//                     tar -czf "$ARTIFACT" \
+//                         app.py requirements.txt Dockerfile
+
+//                     sha256sum "$ARTIFACT" \
+//                         > "$ARTIFACT.sha256"
+
+//                     echo "Package created successfully"
+
+//                     ls -lh "$ARTIFACT" "$ARTIFACT.sha256"
+
+//                     sha256sum -c "$ARTIFACT.sha256"
+//                 '''
+
+//                 archiveArtifacts(
+//                     artifacts: 'sre-lab-*.tar.gz*',
+//                     fingerprint: true
+//                 )
+//             }
+//         }
+//         stage('SonarQube Analysis') {
+//     steps {
+//         withCredentials([
+//             string(
+//                 credentialsId: 'user-1-sonarcube-access-token',
+//                 variable: 'SONAR_TOKEN'
+//             )
+//         ]) {
+//             sh '''
+//                 set -e
+
+//                 sonar-scanner \
+//                   -Dsonar.host.url="$SONAR_URL" \
+//                   -Dsonar.token="$SONAR_TOKEN" \
+//                   -Dsonar.projectKey="sre-lab-user1" \
+//                   -Dsonar.projectName="sre-lab-user1" \
+//                   -Dsonar.sources=app.py \
+//                   -Dsonar.tests=test_app.py \
+//                   -Dsonar.python.coverage.reportPaths=coverage.xml \
+//                   -Dsonar.qualitygate.wait=true \
+//                   -Dsonar.qualitygate.timeout=300
+//             '''
+//         }
+//     }
+// }
+//     }
+
+//     post {
+//         always {
+//             echo 'Part A pipeline finished'
+//         }
+//     }
+// }
+
 pipeline {
     agent any
-
     parameters {
         string(name: 'OWNER', defaultValue: 'user1',
                description: 'Your lab owner')
-
-        string(name: 'APP_PORT', defaultValue: '18081',
-               description: 'Application port')
         string(name: 'SONAR_URL', defaultValue: 'http://16.112.33.126:9000',
-               description: 'SonarQube server URL')
+               description: 'SonarQube server')
     }
-
     options {
         timestamps()
         timeout(time: 15, unit: 'MINUTES')
         skipDefaultCheckout()
     }
-
     stages {
-
         stage('Checkout SCM') {
             steps {
                 checkout scm
             }
         }
-
         stage('Check Inputs') {
             steps {
                 script {
@@ -33,7 +148,6 @@ pipeline {
                     env.ARTIFACT =
                         "sre-lab-${env.OWNER_ID}-${env.BUILD_NUMBER}.tar.gz"
                 }
-
                 sh '''
                     test -n "$OWNER_ID"
                     echo "Owner: $OWNER_ID"
@@ -41,47 +155,33 @@ pipeline {
                 '''
             }
         }
-
         stage('Test and Coverage') {
             steps {
                 sh '''
                     set -e
-
                     python3 -m venv .venv
-
                     .venv/bin/pip install -q \
                         -r requirements.txt coverage
-
                     .venv/bin/coverage run \
                         -m unittest -v
-
                     .venv/bin/coverage xml
-
                     test -f coverage.xml
-
                     echo "Coverage report generated"
                 '''
             }
         }
-
         stage('Package and SHA256') {
             steps {
                 sh '''
                     set -e
-
                     tar -czf "$ARTIFACT" \
                         app.py requirements.txt Dockerfile
-
                     sha256sum "$ARTIFACT" \
                         > "$ARTIFACT.sha256"
-
                     echo "Package created successfully"
-
                     ls -lh "$ARTIFACT" "$ARTIFACT.sha256"
-
                     sha256sum -c "$ARTIFACT.sha256"
                 '''
-
                 archiveArtifacts(
                     artifacts: 'sre-lab-*.tar.gz*',
                     fingerprint: true
@@ -98,7 +198,6 @@ pipeline {
         ]) {
             sh '''
                 set -e
-
                 sonar-scanner \
                   -Dsonar.host.url="$SONAR_URL" \
                   -Dsonar.token="$SONAR_TOKEN" \
@@ -113,11 +212,12 @@ pipeline {
         }
     }
 }
+ 
     }
-
     post {
         always {
             echo 'Part A pipeline finished'
         }
     }
 }
+ 
