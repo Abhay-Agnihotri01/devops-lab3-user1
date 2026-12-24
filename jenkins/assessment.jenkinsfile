@@ -8,4 +8,11 @@ pipeline {
         string(name: 'APP_PORT', defaultValue: '18081',
                description: 'Application port')
     }
+    stages{
+        stage('Test'){
+            steps{
+                echo "running tests"
+            }
+        }
+    }
 }
