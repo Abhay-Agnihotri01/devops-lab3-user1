@@ -86,6 +86,31 @@ pipeline {
                 )
             }
         }
+        stage('SonarQube Analysis') {
+    steps {
+        withCredentials([
+            string(
+                credentialsId: 'user-1-sonarqube-access-token',
+                variable: 'SONAR_TOKEN'
+            )
+        ]) {
+            sh '''
+                set -e
+
+                sonar-scanner \
+                  -Dsonar.host.url="$SONAR_URL" \
+                  -Dsonar.token="$SONAR_TOKEN" \
+                  -Dsonar.projectKey="sre-lab-user1" \
+                  -Dsonar.projectName="sre-lab-user1" \
+                  -Dsonar.sources=app.py \
+                  -Dsonar.tests=test_app.py \
+                  -Dsonar.python.coverage.reportPaths=coverage.xml \
+                  -Dsonar.qualitygate.wait=true \
+                  -Dsonar.qualitygate.timeout=300
+            '''
+        }
+    }
+}
     }
 
     post {
