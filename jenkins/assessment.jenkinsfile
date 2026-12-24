@@ -8,6 +8,8 @@ pipeline {
 
         string(name: 'APP_PORT', defaultValue: '18081',
                description: 'Application port')
+        string(name: 'SONAR_URL', defaultValue: 'http://16.112.33.126:9000',
+               description: 'SonarQube server URL')
     }
 
     options {
