@@ -212,6 +212,14 @@ pipeline {
         }
     }
 }
+stage('Check Trivy Installation') {
+    steps {
+        sh '''
+            echo "Checking Trivy installation..."
+            trivy --version
+        '''
+    }
+}
  
     }
     post {
