@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -8,11 +9,88 @@ pipeline {
         string(name: 'APP_PORT', defaultValue: '18081',
                description: 'Application port')
     }
-    stages{
-        stage('Test'){
-            steps{
-                echo "running tests"
+
+    options {
+        timestamps()
+        timeout(time: 15, unit: 'MINUTES')
+        skipDefaultCheckout()
+    }
+
+    stages {
+
+        stage('Checkout SCM') {
+            steps {
+                checkout scm
             }
+        }
+
+        stage('Check Inputs') {
+            steps {
+                script {
+                    env.OWNER_ID = params.OWNER.trim()
+                    env.ARTIFACT =
+                        "sre-lab-${env.OWNER_ID}-${env.BUILD_NUMBER}.tar.gz"
+                }
+
+                sh '''
+                    test -n "$OWNER_ID"
+                    echo "Owner: $OWNER_ID"
+                    echo "Application port: $APP_PORT"
+                '''
+            }
+        }
+
+        stage('Test and Coverage') {
+            steps {
+                sh '''
+                    set -e
+
+                    python3 -m venv .venv
+
+                    .venv/bin/pip install -q \
+                        -r requirements.txt coverage
+
+                    .venv/bin/coverage run \
+                        -m unittest -v
+
+                    .venv/bin/coverage xml
+
+                    test -f coverage.xml
+
+                    echo "Coverage report generated"
+                '''
+            }
+        }
+
+        stage('Package and SHA256') {
+            steps {
+                sh '''
+                    set -e
+
+                    tar -czf "$ARTIFACT" \
+                        app.py requirements.txt Dockerfile
+
+                    sha256sum "$ARTIFACT" \
+                        > "$ARTIFACT.sha256"
+
+                    echo "Package created successfully"
+
+                    ls -lh "$ARTIFACT" "$ARTIFACT.sha256"
+
+                    sha256sum -c "$ARTIFACT.sha256"
+                '''
+
+                archiveArtifacts(
+                    artifacts: 'sre-lab-*.tar.gz*',
+                    fingerprint: true
+                )
+            }
+        }
+    }
+
+    post {
+        always {
+            echo 'Part A pipeline finished'
         }
     }
 }
