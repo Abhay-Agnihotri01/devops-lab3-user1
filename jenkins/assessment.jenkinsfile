@@ -212,11 +212,22 @@ pipeline {
         }
     }
 }
-stage('Check Trivy Installation') {
+stage('Security Scan') {
     steps {
         sh '''
-            echo "Checking Trivy installation..."
-            trivy --version
+            set -e
+
+            echo "Starting Trivy security scan..."
+
+            export TRIVY_CACHE_DIR="$HOME/.cache/trivy-$NODE_NAME"
+
+            trivy fs \
+                --scanners vuln,secret,misconfig \
+                --severity HIGH,CRITICAL \
+                --exit-code 1 \
+                --skip-dirs .git \
+                --skip-dirs .venv \
+                .
         '''
     }
 }
